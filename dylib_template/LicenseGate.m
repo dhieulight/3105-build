@@ -1,5 +1,12 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#import <CommonCrypto/CommonHMAC.h>
+#import <mach-o/dyld.h>
+#import <sys/sysctl.h>
+#import <dlfcn.h>
+
+// Shared HMAC secret between ipa_mod.py / server.py and LicenseGate.dylib
+static NSString *const kHMACSecret = @"dhieureg#2026!AntiCrack_9f8a7c6b";
 
 __attribute__((used))
 static const char kLicenseConfigSlot[8192] =
@@ -8,6 +15,61 @@ static const char kLicenseConfigSlot[8192] =
 
 static BOOL gGateShowing = NO;
 static NSTimer *gExpiryTimer = nil;
+static UIWindow *gGateWin = nil;
+
+static NSString *lg_hmacSHA256(NSString *msg) {
+    if (!msg) return @"";
+    const char *cKey = [kHMACSecret UTF8String];
+    const char *cData = [msg UTF8String];
+    unsigned char cHMAC[CC_SHA256_DIGEST_LENGTH];
+    CCHmac(kCCHmacAlgSHA256, cKey, strlen(cKey), cData, strlen(cData), cHMAC);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        [hex appendFormat:@"%02x", cHMAC[i]];
+    }
+    return hex;
+}
+
+static BOOL lg_isDebuggerAttached(void) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    struct kinfo_proc info;
+    memset(&info, 0, sizeof(info));
+    size_t size = sizeof(info);
+    if (sysctl(mib, 4, &info, &size, NULL, 0) == 0) {
+        if ((info.kp_proc.p_flag & P_TRACED) != 0) return YES;
+    }
+    return NO;
+}
+
+static void lg_antiDebug(void) {
+    typedef int (*ptrace_fn)(int, pid_t, caddr_t, int);
+    ptrace_fn pt = (ptrace_fn)dlsym(RTLD_DEFAULT, "ptrace");
+    if (pt) {
+        pt(31 /* PT_DENY_ATTACH */, 0, 0, 0);
+    }
+    if (lg_isDebuggerAttached()) {
+        exit(0);
+    }
+}
+
+static BOOL lg_hasSuspiciousDylib(void) {
+    const char *badWords[] = {
+        "frida", "cycript", "flex", "ssl_kill", "sslkill",
+        "httpcanary", "mitm", "charles", "crack", "bypass",
+        "patchgate", "keypatch", "localiap", "satella"
+    };
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name) continue;
+        NSString *lower = [[NSString stringWithUTF8String:name] lowercaseString];
+        for (size_t j = 0; j < sizeof(badWords) / sizeof(badWords[0]); j++) {
+            NSString *bw = [NSString stringWithUTF8String:badWords[j]];
+            if ([lower containsString:bw]) return YES;
+        }
+    }
+    return NO;
+}
 
 static NSDictionary *lg_loadConfig(void) {
     NSString *jsonPath = [[NSBundle mainBundle] pathForResource:@"dhieureg_key" ofType:@"json"];
@@ -15,7 +77,20 @@ static NSDictionary *lg_loadConfig(void) {
         NSData *fData = [NSData dataWithContentsOfFile:jsonPath];
         if (fData.length > 0) {
             id fObj = [NSJSONSerialization JSONObjectWithData:fData options:0 error:nil];
-            if ([fObj isKindOfClass:[NSDictionary class]]) return (NSDictionary *)fObj;
+            if ([fObj isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *d = (NSDictionary *)fObj;
+                // Verify HMAC signature on dhieureg_key.json to prevent manual JSON tampering
+                NSString *sig = [d[@"sig"] isKindOfClass:[NSString class]] ? d[@"sig"] : @"";
+                NSString *api = [d[@"api_url"] isKindOfClass:[NSString class]] ? d[@"api_url"] : @"";
+                NSString *buy = [d[@"buy_url"] isKindOfClass:[NSString class]] ? d[@"buy_url"] : @"";
+                NSArray *keys = [d[@"keys"] isKindOfClass:[NSArray class]] ? d[@"keys"] : @[];
+                NSString *payload = [NSString stringWithFormat:@"%@|%@|%lu", api, buy, (unsigned long)keys.count];
+                NSString *expected = lg_hmacSHA256(payload);
+                if (![sig isEqualToString:expected]) {
+                    return nil; // Tampered dhieureg_key.json!
+                }
+                return d;
+            }
         }
     }
     const char *marker = "3105_KEY_START";
@@ -36,8 +111,8 @@ static NSString *lg_deviceID(void) {
 
 static NSString *lg_savedKeyDefaultsKey(void) { return @"com.dhieureg.licensegate.activated_key"; }
 static NSString *lg_savedExpDefaultsKey(void) { return @"com.dhieureg.licensegate.expires_at"; }
+static NSString *lg_savedSigDefaultsKey(void) { return @"com.dhieureg.licensegate.sig"; }
 
-// Returns -1 if invalid; 0 if lifetime; >0 if hours
 static double lg_lookupKeyHours(NSString *inputKey, NSArray *allowedKeys) {
     NSString *clean = [inputKey stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!clean.length) return -1.0;
@@ -107,11 +182,12 @@ static void lg_verifyOnline(NSString *key, NSString *apiURL, void (^completion)(
     NSURL *url = [NSURL URLWithString:apiURL];
     if (!url) { completion(NO, -1, @"URL server không hợp lệ"); return; }
 
+    NSString *dev = lg_deviceID();
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = @"POST";
     req.timeoutInterval = 10.0;
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    NSDictionary *body = @{@"key": key ?: @"", @"device": lg_deviceID()};
+    NSDictionary *body = @{@"key": key ?: @"", @"device": dev};
     req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
 
     [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
@@ -123,9 +199,23 @@ static void lg_verifyOnline(NSString *key, NSString *apiURL, void (^completion)(
                 if ([obj isKindOfClass:[NSDictionary class]]) {
                     NSDictionary *d = (NSDictionary *)obj;
                     BOOL ok = ([d[@"ok"] respondsToSelector:@selector(boolValue)] && [d[@"ok"] boolValue]) ||
-                              ([d[@"valid"] respondsToSelector:@selector(boolValue)] && [d[@"valid"] boolValue]) ||
-                              ([d[@"status"] isKindOfClass:[NSString class]] && [d[@"status"] isEqualToString:@"ok"]);
+                              ([d[@"valid"] respondsToSelector:@selector(boolValue)] && [d[@"valid"] boolValue]);
                     if (ok && code >= 200 && code < 300) {
+                        // Verify server HMAC signature if provided
+                        NSString *srvSig = [d[@"sig"] isKindOfClass:[NSString class]] ? d[@"sig"] : @"";
+                        if (srvSig.length > 0) {
+                            long long ts = [d[@"ts"] respondsToSelector:@selector(longLongValue)] ? [d[@"ts"] longLongValue] : 0;
+                            long long nowTs = (long long)[[NSDate date] timeIntervalSince1970];
+                            if (llabs(nowTs - ts) > 600) {
+                                completion(NO, -1, @"Phản hồi server hết hạn (sai giờ máy).");
+                                return;
+                            }
+                            NSString *expected = lg_hmacSHA256([NSString stringWithFormat:@"%@|%@|%lld", key ?: @"", dev, ts]);
+                            if (![srvSig isEqualToString:expected]) {
+                                completion(NO, -1, @"Phát hiện giả mạo phản hồi Server!");
+                                return;
+                            }
+                        }
                         double hrs = [d[@"hours"] respondsToSelector:@selector(doubleValue)] ? [d[@"hours"] doubleValue] : 0.0;
                         completion(YES, hrs, nil);
                         return;
@@ -135,31 +225,35 @@ static void lg_verifyOnline(NSString *key, NSString *apiURL, void (^completion)(
                     return;
                 }
             }
-            completion(code == 200, 0.0, code == 200 ? nil : @"Key không hợp lệ.");
+            completion(NO, -1, @"Key không hợp lệ.");
         });
     }] resume];
 }
 
 static void lg_saveActivation(NSString *key, double hours) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    long long expInt = (hours > 0) ? (long long)([[NSDate date] timeIntervalSince1970] + (hours * 3600.0)) : 0;
+    NSString *sig = lg_hmacSHA256([NSString stringWithFormat:@"%@|%lld|%@", key, expInt, lg_deviceID()]);
     [ud setObject:key forKey:lg_savedKeyDefaultsKey()];
-    if (hours > 0) {
-        NSTimeInterval exp = [[NSDate date] timeIntervalSince1970] + (hours * 3600.0);
-        [ud setDouble:exp forKey:lg_savedExpDefaultsKey()];
-    } else {
-        [ud setDouble:0.0 forKey:lg_savedExpDefaultsKey()];
-    }
+    [ud setDouble:(double)expInt forKey:lg_savedExpDefaultsKey()];
+    [ud setObject:sig forKey:lg_savedSigDefaultsKey()];
     [ud synchronize];
+}
+
+static BOOL lg_verifySavedSignature(NSString *key, double exp) {
+    if (!key.length) return NO;
+    NSString *savedSig = [[NSUserDefaults standardUserDefaults] stringForKey:lg_savedSigDefaultsKey()] ?: @"";
+    NSString *expected = lg_hmacSHA256([NSString stringWithFormat:@"%@|%lld|%@", key, (long long)exp, lg_deviceID()]);
+    return [savedSig isEqualToString:expected];
 }
 
 static void lg_clearActivation(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud removeObjectForKey:lg_savedKeyDefaultsKey()];
     [ud removeObjectForKey:lg_savedExpDefaultsKey()];
+    [ud removeObjectForKey:lg_savedSigDefaultsKey()];
     [ud synchronize];
 }
-
-static UIWindow *gGateWin = nil;
 
 static void lg_dismissGateWin(void) {
     gGateShowing = NO;
@@ -196,6 +290,15 @@ static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
         gGateWin = win;
 
         NSDictionary *cfg = lg_loadConfig();
+        if (!cfg) {
+            UIAlertController *tamper = [UIAlertController alertControllerWithTitle:@"Bảo mật"
+                                                                            message:@"Phát hiện chỉnh sửa tệp cấu hình (dhieureg_key.json)."
+                                                                     preferredStyle:UIAlertControllerStyleAlert];
+            [tamper addAction:[UIAlertAction actionWithTitle:@"Thoát" style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull a) { exit(0); }]];
+            dispatch_async(dispatch_get_main_queue(), ^{ [vc presentViewController:tamper animated:YES completion:nil]; });
+            return;
+        }
+
         NSString *title = [cfg[@"title"] isKindOfClass:[NSString class]] && [cfg[@"title"] length] ? cfg[@"title"] : @"Kích hoạt Key";
         NSString *baseMsg = [cfg[@"message"] isKindOfClass:[NSString class]] ? cfg[@"message"] : @"Nhập Key để tiếp tục sử dụng.";
         NSString *fullMsg = errorHint.length ? [NSString stringWithFormat:@"%@\n\n⚠️ %@", baseMsg, errorHint] : baseMsg;
@@ -253,7 +356,6 @@ static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
             }
         }
 
-        // Present on next runloop tick after makeKeyAndVisible
         dispatch_async(dispatch_get_main_queue(), ^{
             @try {
                 [vc presentViewController:alert animated:YES completion:nil];
@@ -271,8 +373,15 @@ static void lg_showGate(NSString *errorHint) {
 }
 
 static void lg_checkNow(void) {
+    if (lg_isDebuggerAttached() || lg_hasSuspiciousDylib()) {
+        exit(0);
+    }
+
     NSDictionary *cfg = lg_loadConfig();
-    if (!cfg) return;
+    if (!cfg) {
+        lg_showGate(@"Lỗi cấu hình bảo mật!");
+        return;
+    }
     NSArray *allowedKeys = [cfg[@"keys"] isKindOfClass:[NSArray class]] ? cfg[@"keys"] : @[];
     NSString *apiURL = [cfg[@"api_url"] isKindOfClass:[NSString class]] ? [cfg[@"api_url"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
 
@@ -280,10 +389,14 @@ static void lg_checkNow(void) {
     NSString *saved = [ud stringForKey:lg_savedKeyDefaultsKey()];
     double exp = [ud doubleForKey:lg_savedExpDefaultsKey()];
 
-    // Check 24/24 expiry timestamp first
-    if (saved.length > 0 && exp > 0.0) {
-        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-        if (now >= exp) {
+    if (saved.length > 0) {
+        // Anti-Filza plist edit check
+        if (!lg_verifySavedSignature(saved, exp)) {
+            lg_clearActivation();
+            lg_showGate(@"Phát hiện chỉnh sửa dữ liệu kích hoạt!");
+            return;
+        }
+        if (exp > 0.0 && [[NSDate date] timeIntervalSince1970] >= exp) {
             lg_clearActivation();
             lg_showGate(@"Key của bạn đã hết hạn!");
             return;
@@ -310,6 +423,11 @@ static void lg_checkNow(void) {
 
 __attribute__((constructor))
 static void lg_init(void) {
+    lg_antiDebug();
+    if (lg_hasSuspiciousDylib()) {
+        exit(0);
+    }
+
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
                                                     object:nil
                                                      queue:[NSOperationQueue mainQueue]
