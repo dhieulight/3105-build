@@ -16,7 +16,7 @@ jobs:
       - name: Build 3105
         run: |
           xcodebuild -project ThreeOneOSFive.xcodeproj -target 3105 -configuration Release \
-            -sdk iphoneos -derivedDataPath build \
+            -sdk iphoneos SYMROOT="$(pwd)/build" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
             build
           APP="$(find build -name '3105.app' -type d | head -n 1)"
