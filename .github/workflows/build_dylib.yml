@@ -36,14 +36,20 @@ jobs:
             -install_name "@executable_path/PureTelegram.dylib" \
             -framework UIKit -framework Foundation \
             dylib_template/PureTelegram.m -o PureTelegram.dylib
-          ls -lh BannerTweak.dylib WatermarkTweak.dylib PureTelegram.dylib
+          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" \
+            -miphoneos-version-min=14.0 \
+            -dynamiclib -fobjc-arc -Os \
+            -install_name "@executable_path/LicenseGate.dylib" \
+            -framework UIKit -framework Foundation \
+            dylib_template/LicenseGate.m -o LicenseGate.dylib
+          ls -lh BannerTweak.dylib WatermarkTweak.dylib PureTelegram.dylib LicenseGate.dylib
 
       - name: Upload dylibs to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest BannerTweak.dylib WatermarkTweak.dylib PureTelegram.dylib --clobber
+            gh release upload latest BannerTweak.dylib WatermarkTweak.dylib PureTelegram.dylib LicenseGate.dylib --clobber
           else
-            gh release create latest BannerTweak.dylib WatermarkTweak.dylib PureTelegram.dylib --title "3105.ipa" --notes "Built by GitHub Actions"
+            gh release create latest BannerTweak.dylib WatermarkTweak.dylib PureTelegram.dylib LicenseGate.dylib --title "3105.ipa" --notes "Built by GitHub Actions"
           fi
