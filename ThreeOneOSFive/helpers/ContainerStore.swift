@@ -115,10 +115,16 @@ enum ContainerStore {
     }
 
     static func resolveAppContainerPathByMetadataScan(bundleID: String) -> String? {
-        // iOS < 26: kernel R/W is enough, no need to require full sandbox escape
+        var rootHandle: Int64 = -1
         if KernelExploit.requiresSandboxEscape, !KernelExploit.hasSandboxAccess() {
-            log("patch: metadata scan skipped — sandbox access not active")
-            return nil
+            rootHandle = grantContainerAccess(appDataRoot)
+            if rootHandle < 0 {
+                log("patch: metadata scan skipped — sandbox access not active")
+                return nil
+            }
+        }
+        defer {
+            if rootHandle >= 0 { bad_query_release(rootHandle) }
         }
         let dirs = enumerateDirectories(path: appDataRoot)
         guard !dirs.isEmpty else {
@@ -526,7 +532,19 @@ enum ContainerStore {
         guard shouldUseBadQuery else { return -1 }
         let clean = containerPath.hasSuffix("/") ? String(containerPath.dropLast()) : containerPath
         var pathC = clean.utf8CString.map { Int8($0) }
-        return bad_query(&pathC, true, nil, false)
+
+        let badHandle = bad_query(&pathC, true, nil, false)
+        if badHandle >= 0 { return badHandle }
+
+        if let group = worse_query_default_group(), !group.isEmpty {
+            let worseHandle = worse_query(clean, group, true, true)
+            if worseHandle >= 0 { return worseHandle }
+        }
+
+        let bsHandle = bs_grant_handle(&pathC)
+        if bsHandle >= 0 { return bsHandle }
+
+        return badHandle
     }
 
     static func containersFromFilesystem() -> [InstalledApp] {

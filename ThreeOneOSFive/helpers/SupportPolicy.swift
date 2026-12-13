@@ -2,8 +2,8 @@ import Foundation
 
 enum ExploitSupportPolicy {
     static let verifiedIOS17Range = "17.0–17.7.x"
-    static let verifiedIOS18Range = "18.0–18.7.1"
-    static let verifiedIOS26Range = "26.0–26.6.1"
+    static let verifiedIOS18Range = "18.0–18.7.10"
+    static let verifiedIOS26Range = "26.0–26.7.x"
 
     static let verifiedIOS27Builds: [(beta: Int, publicBeta: Int?, build: String)] = [
         (1, nil, "24A5355q"),
@@ -28,7 +28,7 @@ enum ExploitSupportPolicy {
         }
 
         if major == 18 {
-            return minor < 7 || (minor == 7 && patch <= 1)
+            return minor < 7 || (minor == 7 && patch <= 10)
         }
 
         return false
@@ -41,10 +41,14 @@ enum ExploitSupportPolicy {
 
         if major == 26 {
             guard minor >= 0, patch >= 0 else { return false }
-            return minor < 6 || (minor == 6 && patch <= 1)
+            return minor <= 7
         }
 
-        guard major == 27, minor == 0, patch == 0 else { return false }
-        return iOS27BetaNumber(for: build) != nil
+        if major == 27 {
+            guard minor >= 0, patch >= 0 else { return false }
+            return minor <= 3
+        }
+
+        return false
     }
 }
