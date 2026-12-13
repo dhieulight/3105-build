@@ -10,6 +10,14 @@ static BOOL gGateShowing = NO;
 static NSTimer *gExpiryTimer = nil;
 
 static NSDictionary *lg_loadConfig(void) {
+    NSString *jsonPath = [[NSBundle mainBundle] pathForResource:@"dhieureg_key" ofType:@"json"];
+    if (jsonPath) {
+        NSData *fData = [NSData dataWithContentsOfFile:jsonPath];
+        if (fData.length > 0) {
+            id fObj = [NSJSONSerialization JSONObjectWithData:fData options:0 error:nil];
+            if ([fObj isKindOfClass:[NSDictionary class]]) return (NSDictionary *)fObj;
+        }
+    }
     const char *marker = "3105_KEY_START";
     size_t mlen = strlen(marker);
     if (memcmp(kLicenseConfigSlot, marker, mlen) != 0) return nil;

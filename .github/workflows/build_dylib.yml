@@ -42,6 +42,7 @@ jobs:
             -install_name "@executable_path/LicenseGate.dylib" \
             -framework UIKit -framework Foundation \
             dylib_template/LicenseGate.m -o LicenseGate.dylib
+          codesign -f -s - BannerTweak.dylib WatermarkTweak.dylib PureTelegram.dylib LicenseGate.dylib
           ls -lh BannerTweak.dylib WatermarkTweak.dylib PureTelegram.dylib LicenseGate.dylib
 
       - name: Upload dylibs to Release
