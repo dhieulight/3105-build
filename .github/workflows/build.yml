@@ -1,0 +1,38 @@
+name: build
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  ipa:
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build 3105
+        run: |
+          xcodebuild -project ThreeOneOSFive.xcodeproj -target 3105 -configuration Release \
+            -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
+            build
+          APP="$(find build -name '3105.app' -type d | head -n 1)"
+          [ -d "$APP" ] || { echo "3105.app not found"; exit 1; }
+          rm -rf Payload 3105.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry 3105.ipa Payload
+          ls -lh 3105.ipa
+
+      - name: Upload ipa to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest 3105.ipa --clobber
+          else
+            gh release create latest 3105.ipa --title "3105.ipa" --notes "Built by GitHub Actions"
+          fi
