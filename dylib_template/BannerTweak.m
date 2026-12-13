@@ -65,8 +65,31 @@ static NSURL *bt_telegramSchemeURL(NSURL *url) {
     return nil;
 }
 
+static BOOL bt_openViaWorkspace(NSURL *url) {
+    if (!url) return NO;
+    Class cls = NSClassFromString(@"LSApplicationWorkspace");
+    SEL defSel = NSSelectorFromString(@"defaultWorkspace");
+    SEL openSel = NSSelectorFromString(@"openURL:withOptions:");
+    if (!cls || ![cls respondsToSelector:defSel]) return NO;
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    id ws = [cls performSelector:defSel];
+    if (ws && [ws respondsToSelector:openSel]) {
+        BOOL (*fn)(id, SEL, NSURL *, NSDictionary *) = (BOOL (*)(id, SEL, NSURL *, NSDictionary *))[ws methodForSelector:openSel];
+        if (fn) {
+            return fn(ws, openSel, url, nil);
+        }
+    }
+    #pragma clang diagnostic pop
+    return NO;
+}
+
 static void bt_openURLRaw(NSURL *url, void (^done)(BOOL ok)) {
     if (!url) { if (done) done(NO); return; }
+    if (bt_openViaWorkspace(url)) {
+        if (done) done(YES);
+        return;
+    }
     UIWindowScene *activeScene = nil;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (scene.activationState == UISceneActivationStateForegroundActive && [scene isKindOfClass:[UIWindowScene class]]) {
