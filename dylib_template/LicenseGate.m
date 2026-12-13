@@ -151,11 +151,22 @@ static void lg_clearActivation(void) {
     [ud synchronize];
 }
 
+static UIWindow *gGateWin = nil;
+
+static void lg_dismissGateWin(void) {
+    gGateShowing = NO;
+    if (gGateWin) {
+        gGateWin.hidden = YES;
+        gGateWin.rootViewController = nil;
+        gGateWin = nil;
+    }
+}
+
 static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
     @try {
         if (gGateShowing && !errorHint.length) return;
-        UIViewController *top = lg_topVC();
-        if (!top || [top.presentedViewController isKindOfClass:[UIAlertController class]]) {
+        UIApplication *app = [UIApplication sharedApplication];
+        if (!app) {
             if (attempt < 20) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                     lg_showGateWithRetry(attempt + 1, errorHint);
@@ -164,7 +175,18 @@ static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
             return;
         }
 
+        lg_dismissGateWin();
         gGateShowing = YES;
+
+        UIWindow *win = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+        win.windowLevel = UIWindowLevelAlert + 100.0;
+        win.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.65];
+        UIViewController *vc = [[UIViewController alloc] init];
+        vc.view.backgroundColor = [UIColor clearColor];
+        win.rootViewController = vc;
+        [win makeKeyAndVisible];
+        gGateWin = win;
+
         NSDictionary *cfg = lg_loadConfig();
         NSString *title = [cfg[@"title"] isKindOfClass:[NSString class]] && [cfg[@"title"] length] ? cfg[@"title"] : @"Kích hoạt Key";
         NSString *baseMsg = [cfg[@"message"] isKindOfClass:[NSString class]] ? cfg[@"message"] : @"Nhập Key để tiếp tục sử dụng.";
@@ -186,12 +208,12 @@ static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
         [alert addAction:[UIAlertAction actionWithTitle:@"Kích hoạt"
                                                   style:UIAlertActionStyleDefault
                                                 handler:^(UIAlertAction * _Nonnull action) {
-            gGateShowing = NO;
             NSString *entered = alert.textFields.firstObject.text ?: @"";
             if (apiURL.length > 0) {
                 lg_verifyOnline(entered, apiURL, ^(BOOL ok, double hrs, NSString *msg) {
                     if (ok) {
                         lg_saveActivation(entered, hrs);
+                        lg_dismissGateWin();
                         lg_showActivatedToast(hrs);
                     } else {
                         lg_showGate(msg ?: @"Key không hợp lệ!");
@@ -201,6 +223,7 @@ static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
                 double hrs = lg_lookupKeyHours(entered, allowedKeys);
                 if (hrs >= 0.0) {
                     lg_saveActivation(entered, hrs);
+                    lg_dismissGateWin();
                     lg_showActivatedToast(hrs);
                 } else {
                     lg_showGate(@"Key không đúng, vui lòng kiểm tra lại!");
@@ -214,7 +237,6 @@ static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
                 [alert addAction:[UIAlertAction actionWithTitle:@"Mua Key (Telegram)"
                                                           style:UIAlertActionStyleDefault
                                                         handler:^(UIAlertAction * _Nonnull action) {
-                    gGateShowing = NO;
                     [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                         lg_showGate(nil);
@@ -223,9 +245,16 @@ static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
             }
         }
 
-        [top presentViewController:alert animated:YES completion:nil];
+        // Present on next runloop tick after makeKeyAndVisible
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try {
+                [vc presentViewController:alert animated:YES completion:nil];
+            } @catch (NSException *ex) {
+                lg_dismissGateWin();
+            }
+        });
     } @catch (NSException *ex) {
-        gGateShowing = NO;
+        lg_dismissGateWin();
     }
 }
 
