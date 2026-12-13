@@ -4,9 +4,10 @@
 __attribute__((used))
 static const char kLicenseConfigSlot[8192] =
     "3105_KEY_START\0"
-    "{\"title\":\"Kich hoat Key\",\"message\":\"Nhap Key de tiep tuc su dung\",\"keys\":[\"DHIEU-001\"],\"api_url\":\"\",\"buy_url\":\"https://t.me/+nmtpX2cd9PpiMmVl\"}";
+    "{\"title\":\"Kich hoat Key\",\"message\":\"Nhap Key de su dung\",\"keys\":[{\"key\":\"DHIEU-1D-001\",\"hours\":24}],\"api_url\":\"\",\"buy_url\":\"https://t.me/+nmtpX2cd9PpiMmVl\"}";
 
 static BOOL gGateShowing = NO;
+static NSTimer *gExpiryTimer = nil;
 
 static NSDictionary *lg_loadConfig(void) {
     const char *marker = "3105_KEY_START";
@@ -25,20 +26,27 @@ static NSString *lg_deviceID(void) {
     return idfv.length ? idfv : @"UNKNOWN-DEVICE";
 }
 
-static NSString *lg_savedKeyDefaultsKey(void) {
-    return @"com.dhieureg.licensegate.activated_key";
-}
+static NSString *lg_savedKeyDefaultsKey(void) { return @"com.dhieureg.licensegate.activated_key"; }
+static NSString *lg_savedExpDefaultsKey(void) { return @"com.dhieureg.licensegate.expires_at"; }
 
-static BOOL lg_isValidOffline(NSString *inputKey, NSArray *allowedKeys) {
+// Returns -1 if invalid; 0 if lifetime; >0 if hours
+static double lg_lookupKeyHours(NSString *inputKey, NSArray *allowedKeys) {
     NSString *clean = [inputKey stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (!clean.length) return NO;
+    if (!clean.length) return -1.0;
     for (id item in allowedKeys) {
         if ([item isKindOfClass:[NSString class]]) {
             NSString *k = [(NSString *)item stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            if (k.length > 0 && [k isEqualToString:clean]) return YES;
+            if (k.length > 0 && [k isEqualToString:clean]) return 0.0;
+        } else if ([item isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *d = (NSDictionary *)item;
+            NSString *k = [d[@"key"] isKindOfClass:[NSString class]] ? [d[@"key"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+            if (k.length > 0 && [k isEqualToString:clean]) {
+                double hrs = [d[@"hours"] respondsToSelector:@selector(doubleValue)] ? [d[@"hours"] doubleValue] : 0.0;
+                return hrs >= 0.0 ? hrs : 0.0;
+            }
         }
     }
-    return NO;
+    return -1.0;
 }
 
 static UIViewController *lg_topVC(void) {
@@ -70,9 +78,26 @@ static UIViewController *lg_topVC(void) {
 
 static void lg_showGate(NSString *errorHint);
 
-static void lg_verifyOnline(NSString *key, NSString *apiURL, void (^completion)(BOOL ok, NSString *msg)) {
+static void lg_showActivatedToast(double hours) {
+    UIViewController *top = lg_topVC();
+    if (!top) return;
+    NSString *dur = @"Vĩnh viễn";
+    if (hours > 0) {
+        if (hours >= 720) dur = [NSString stringWithFormat:@"%.0f tháng (%.0f giờ)", hours / 720.0, hours];
+        else if (hours >= 168) dur = [NSString stringWithFormat:@"%.0f tuần (%.0f giờ)", hours / 168.0, hours];
+        else if (hours >= 24) dur = [NSString stringWithFormat:@"%.0f ngày (%.0f giờ)", hours / 24.0, hours];
+        else dur = [NSString stringWithFormat:@"%.0f giờ", hours];
+    }
+    UIAlertController *ok = [UIAlertController alertControllerWithTitle:@"Kích hoạt thành công"
+                                                                message:[NSString stringWithFormat:@"Thời hạn: %@ (tính 24/24)", dur]
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ok addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [top presentViewController:ok animated:YES completion:nil];
+}
+
+static void lg_verifyOnline(NSString *key, NSString *apiURL, void (^completion)(BOOL ok, double hours, NSString *msg)) {
     NSURL *url = [NSURL URLWithString:apiURL];
-    if (!url) { completion(NO, @"URL server không hợp lệ"); return; }
+    if (!url) { completion(NO, -1, @"URL server không hợp lệ"); return; }
 
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = @"POST";
@@ -83,10 +108,7 @@ static void lg_verifyOnline(NSString *key, NSString *apiURL, void (^completion)(
 
     [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (err) {
-                completion(NO, @"Không kết nối được server key.");
-                return;
-            }
+            if (err) { completion(NO, -1, @"Không kết nối được server key."); return; }
             NSInteger code = [(NSHTTPURLResponse *)resp statusCode];
             if (data.length > 0) {
                 id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -96,17 +118,37 @@ static void lg_verifyOnline(NSString *key, NSString *apiURL, void (^completion)(
                               ([d[@"valid"] respondsToSelector:@selector(boolValue)] && [d[@"valid"] boolValue]) ||
                               ([d[@"status"] isKindOfClass:[NSString class]] && [d[@"status"] isEqualToString:@"ok"]);
                     if (ok && code >= 200 && code < 300) {
-                        completion(YES, nil);
+                        double hrs = [d[@"hours"] respondsToSelector:@selector(doubleValue)] ? [d[@"hours"] doubleValue] : 0.0;
+                        completion(YES, hrs, nil);
                         return;
                     }
                     NSString *m = [d[@"message"] isKindOfClass:[NSString class]] ? d[@"message"] : @"Key không hợp lệ hoặc đã hết hạn.";
-                    completion(NO, m);
+                    completion(NO, -1, m);
                     return;
                 }
             }
-            completion(code == 200, code == 200 ? nil : @"Key không hợp lệ.");
+            completion(code == 200, 0.0, code == 200 ? nil : @"Key không hợp lệ.");
         });
     }] resume];
+}
+
+static void lg_saveActivation(NSString *key, double hours) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setObject:key forKey:lg_savedKeyDefaultsKey()];
+    if (hours > 0) {
+        NSTimeInterval exp = [[NSDate date] timeIntervalSince1970] + (hours * 3600.0);
+        [ud setDouble:exp forKey:lg_savedExpDefaultsKey()];
+    } else {
+        [ud setDouble:0.0 forKey:lg_savedExpDefaultsKey()];
+    }
+    [ud synchronize];
+}
+
+static void lg_clearActivation(void) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud removeObjectForKey:lg_savedKeyDefaultsKey()];
+    [ud removeObjectForKey:lg_savedExpDefaultsKey()];
+    [ud synchronize];
 }
 
 static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
@@ -147,18 +189,19 @@ static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
             gGateShowing = NO;
             NSString *entered = alert.textFields.firstObject.text ?: @"";
             if (apiURL.length > 0) {
-                lg_verifyOnline(entered, apiURL, ^(BOOL ok, NSString *msg) {
+                lg_verifyOnline(entered, apiURL, ^(BOOL ok, double hrs, NSString *msg) {
                     if (ok) {
-                        [[NSUserDefaults standardUserDefaults] setObject:entered forKey:lg_savedKeyDefaultsKey()];
-                        [[NSUserDefaults standardUserDefaults] synchronize];
+                        lg_saveActivation(entered, hrs);
+                        lg_showActivatedToast(hrs);
                     } else {
                         lg_showGate(msg ?: @"Key không hợp lệ!");
                     }
                 });
             } else {
-                if (lg_isValidOffline(entered, allowedKeys)) {
-                    [[NSUserDefaults standardUserDefaults] setObject:entered forKey:lg_savedKeyDefaultsKey()];
-                    [[NSUserDefaults standardUserDefaults] synchronize];
+                double hrs = lg_lookupKeyHours(entered, allowedKeys);
+                if (hrs >= 0.0) {
+                    lg_saveActivation(entered, hrs);
+                    lg_showActivatedToast(hrs);
                 } else {
                     lg_showGate(@"Key không đúng, vui lòng kiểm tra lại!");
                 }
@@ -195,18 +238,34 @@ static void lg_checkNow(void) {
     if (!cfg) return;
     NSArray *allowedKeys = [cfg[@"keys"] isKindOfClass:[NSArray class]] ? cfg[@"keys"] : @[];
     NSString *apiURL = [cfg[@"api_url"] isKindOfClass:[NSString class]] ? [cfg[@"api_url"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
-    NSString *saved = [[NSUserDefaults standardUserDefaults] stringForKey:lg_savedKeyDefaultsKey()];
+
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSString *saved = [ud stringForKey:lg_savedKeyDefaultsKey()];
+    double exp = [ud doubleForKey:lg_savedExpDefaultsKey()];
+
+    // Check 24/24 expiry timestamp first
+    if (saved.length > 0 && exp > 0.0) {
+        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+        if (now >= exp) {
+            lg_clearActivation();
+            lg_showGate(@"Key của bạn đã hết hạn!");
+            return;
+        }
+    }
 
     if (apiURL.length > 0) {
         if (saved.length > 0) {
-            lg_verifyOnline(saved, apiURL, ^(BOOL ok, NSString *msg) {
-                if (!ok) lg_showGate(msg);
+            lg_verifyOnline(saved, apiURL, ^(BOOL ok, double hrs, NSString *msg) {
+                if (!ok) {
+                    lg_clearActivation();
+                    lg_showGate(msg);
+                }
             });
         } else {
             lg_showGate(nil);
         }
     } else {
-        if (!lg_isValidOffline(saved ?: @"", allowedKeys)) {
+        if (lg_lookupKeyHours(saved ?: @"", allowedKeys) < 0.0) {
             lg_showGate(nil);
         }
     }
@@ -225,5 +284,10 @@ static void lg_init(void) {
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         lg_checkNow();
+        if (!gExpiryTimer) {
+            gExpiryTimer = [NSTimer scheduledTimerWithTimeInterval:60.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+                lg_checkNow();
+            }];
+        }
     });
 }
