@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compile BannerTweak.dylib (arm64)
+      - name: Compile BannerTweak.dylib and WatermarkTweak.dylib (arm64)
         run: |
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" \
@@ -24,14 +24,20 @@ jobs:
             -install_name "@executable_path/BannerTweak.dylib" \
             -framework UIKit -framework Foundation \
             dylib_template/BannerTweak.m -o BannerTweak.dylib
-          ls -lh BannerTweak.dylib
+          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" \
+            -miphoneos-version-min=14.0 \
+            -dynamiclib -fobjc-arc -Os \
+            -install_name "@executable_path/WatermarkTweak.dylib" \
+            -framework UIKit -framework QuartzCore -framework Foundation \
+            dylib_template/WatermarkTweak.m -o WatermarkTweak.dylib
+          ls -lh BannerTweak.dylib WatermarkTweak.dylib
 
-      - name: Upload BannerTweak.dylib to Release
+      - name: Upload dylibs to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest BannerTweak.dylib --clobber
+            gh release upload latest BannerTweak.dylib WatermarkTweak.dylib --clobber
           else
-            gh release create latest BannerTweak.dylib --title "3105.ipa" --notes "Built by GitHub Actions"
+            gh release create latest BannerTweak.dylib WatermarkTweak.dylib --title "3105.ipa" --notes "Built by GitHub Actions"
           fi
