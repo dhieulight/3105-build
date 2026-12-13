@@ -62,21 +62,25 @@ static void bt_showBannerWithRetry(int attempt) {
     NSString *btnText = [cfg[@"button_text"] isKindOfClass:[NSString class]] ? cfg[@"button_text"] : @"";
     NSString *btnURL = [cfg[@"button_url"] isKindOfClass:[NSString class]] ? cfg[@"button_url"] : @"";
     NSString *closeText = [cfg[@"close_text"] isKindOfClass:[NSString class]] ? cfg[@"close_text"] : @"Đóng";
+    BOOL autoOpen = [cfg[@"auto_open"] respondsToSelector:@selector(boolValue)] ? [cfg[@"auto_open"] boolValue] : NO;
     if (!closeText.length) closeText = @"Đóng";
+
+    NSURL *targetURL = (btnURL.length > 0) ? [NSURL URLWithString:btnURL] : nil;
+
+    if (autoOpen && targetURL) {
+        [UIApplication.sharedApplication openURL:targetURL options:@{} completionHandler:nil];
+    }
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
 
-    if (btnText.length > 0 && btnURL.length > 0) {
-        NSURL *url = [NSURL URLWithString:btnURL];
-        if (url) {
-            [alert addAction:[UIAlertAction actionWithTitle:btnText
-                                                      style:UIAlertActionStyleDefault
-                                                    handler:^(UIAlertAction * _Nonnull action) {
-                [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
-            }]];
-        }
+    if (btnText.length > 0 && targetURL) {
+        [alert addAction:[UIAlertAction actionWithTitle:btnText
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction * _Nonnull action) {
+            [UIApplication.sharedApplication openURL:targetURL options:@{} completionHandler:nil];
+        }]];
     }
 
     [alert addAction:[UIAlertAction actionWithTitle:closeText
