@@ -6,6 +6,9 @@ static const char kLicenseConfigSlot[8192] =
     "3105_KEY_START\0"
     "{\"title\":\"Kich hoat Key\",\"message\":\"Nhap Key de tiep tuc su dung\",\"keys\":[\"DHIEU-001\"],\"api_url\":\"\",\"buy_url\":\"https://t.me/+nmtpX2cd9PpiMmVl\"}";
 
+static UIWindow *gGateWindow = nil;
+static BOOL gGateShowing = NO;
+
 static NSDictionary *lg_loadConfig(void) {
     const char *marker = "3105_KEY_START";
     size_t mlen = strlen(marker);
@@ -16,28 +19,6 @@ static NSDictionary *lg_loadConfig(void) {
     if (!data.length) return nil;
     id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     return [obj isKindOfClass:[NSDictionary class]] ? (NSDictionary *)obj : nil;
-}
-
-static UIViewController *lg_topVC(void) {
-    UIWindow *keyWindow = nil;
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-        UIWindowScene *ws = (UIWindowScene *)scene;
-        for (UIWindow *w in ws.windows) {
-            if (w.isKeyWindow) { keyWindow = w; break; }
-        }
-        if (!keyWindow && ws.windows.count > 0) keyWindow = ws.windows.firstObject;
-        if (keyWindow) break;
-    }
-    if (!keyWindow) {
-        #pragma clang diagnostic push
-        #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        keyWindow = UIApplication.sharedApplication.keyWindow;
-        #pragma clang diagnostic pop
-    }
-    UIViewController *vc = keyWindow.rootViewController;
-    while (vc.presentedViewController) vc = vc.presentedViewController;
-    return vc;
 }
 
 static NSString *lg_deviceID(void) {
@@ -59,6 +40,24 @@ static BOOL lg_isValidOffline(NSString *inputKey, NSArray *allowedKeys) {
         }
     }
     return NO;
+}
+
+static void lg_dismissGateWindow(void) {
+    gGateShowing = NO;
+    if (gGateWindow) {
+        gGateWindow.hidden = YES;
+        gGateWindow.rootViewController = nil;
+        gGateWindow = nil;
+    }
+}
+
+static UIWindowScene *lg_activeScene(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]]) {
+            return (UIWindowScene *)scene;
+        }
+    }
+    return nil;
 }
 
 static void lg_showGate(NSString *errorHint);
@@ -103,8 +102,8 @@ static void lg_verifyOnline(NSString *key, NSString *apiURL, void (^completion)(
 }
 
 static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
-    UIViewController *top = lg_topVC();
-    if (!top) {
+    if (gGateShowing && !errorHint.length) return;
+    if (![UIApplication sharedApplication]) {
         if (attempt < 20) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 lg_showGateWithRetry(attempt + 1, errorHint);
@@ -112,6 +111,21 @@ static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
         }
         return;
     }
+
+    lg_dismissGateWindow();
+
+    UIWindowScene *ws = lg_activeScene();
+    UIWindow *win = ws ? [[UIWindow alloc] initWithWindowScene:ws] : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    win.frame = UIScreen.mainScreen.bounds;
+    win.windowLevel = UIWindowLevelAlert + 1000.0;
+    win.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.65];
+
+    UIViewController *vc = [[UIViewController alloc] init];
+    vc.view.backgroundColor = [UIColor clearColor];
+    win.rootViewController = vc;
+    [win makeKeyAndVisible];
+    gGateWindow = win;
+    gGateShowing = YES;
 
     NSDictionary *cfg = lg_loadConfig();
     NSString *title = [cfg[@"title"] isKindOfClass:[NSString class]] && [cfg[@"title"] length] ? cfg[@"title"] : @"Kích hoạt Key";
@@ -140,6 +154,7 @@ static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
                 if (ok) {
                     [[NSUserDefaults standardUserDefaults] setObject:entered forKey:lg_savedKeyDefaultsKey()];
                     [[NSUserDefaults standardUserDefaults] synchronize];
+                    lg_dismissGateWindow();
                 } else {
                     lg_showGate(msg ?: @"Key không hợp lệ!");
                 }
@@ -148,6 +163,7 @@ static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
             if (lg_isValidOffline(entered, allowedKeys)) {
                 [[NSUserDefaults standardUserDefaults] setObject:entered forKey:lg_savedKeyDefaultsKey()];
                 [[NSUserDefaults standardUserDefaults] synchronize];
+                lg_dismissGateWindow();
             } else {
                 lg_showGate(@"Key không đúng, vui lòng kiểm tra lại!");
             }
@@ -168,14 +184,14 @@ static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
         }
     }
 
-    [top presentViewController:alert animated:YES completion:nil];
+    [vc presentViewController:alert animated:YES completion:nil];
 }
 
 static void lg_showGate(NSString *errorHint) {
     lg_showGateWithRetry(0, errorHint);
 }
 
-static void lg_checkOnLaunch(void) {
+static void lg_checkNow(void) {
     NSDictionary *cfg = lg_loadConfig();
     if (!cfg) return;
     NSArray *allowedKeys = [cfg[@"keys"] isKindOfClass:[NSArray class]] ? cfg[@"keys"] : @[];
@@ -199,17 +215,16 @@ static void lg_checkOnLaunch(void) {
 
 __attribute__((constructor))
 static void lg_init(void) {
-    __block id obs = nil;
-    obs = [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification
-                                                            object:nil
-                                                             queue:[NSOperationQueue mainQueue]
-                                                        usingBlock:^(NSNotification * _Nonnull note) {
-        if (obs) {
-            [[NSNotificationCenter defaultCenter] removeObserver:obs];
-            obs = nil;
-        }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            lg_checkOnLaunch();
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                    object:nil
+                                                     queue:[NSOperationQueue mainQueue]
+                                                usingBlock:^(NSNotification * _Nonnull note) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            lg_checkNow();
         });
     }];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        lg_checkNow();
+    });
 }
