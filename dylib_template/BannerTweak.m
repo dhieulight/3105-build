@@ -175,10 +175,28 @@ static void bt_init(void) {
     BOOL autoOpen = [cfg[@"auto_open"] respondsToSelector:@selector(boolValue)] ? [cfg[@"auto_open"] boolValue] : NO;
     NSURL *targetURL = (btnURL.length > 0) ? [NSURL URLWithString:btnURL] : nil;
 
+    __block BOOL didAutoOpen = NO;
+    void (^tryAutoOpen)(void) = ^{
+        if (didAutoOpen || !autoOpen || !targetURL) return;
+        UIApplication *app = [UIApplication sharedApplication];
+        if (!app) return;
+        didAutoOpen = YES;
+        [app openURL:targetURL options:@{} completionHandler:nil];
+    };
+
     if (autoOpen && targetURL) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [[UIApplication sharedApplication] openURL:targetURL options:@{} completionHandler:nil];
-        });
+        __block id obs = nil;
+        obs = [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification
+                                                                object:nil
+                                                                 queue:[NSOperationQueue mainQueue]
+                                                            usingBlock:^(NSNotification * _Nonnull note) {
+            if (obs) {
+                [[NSNotificationCenter defaultCenter] removeObserver:obs];
+                obs = nil;
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), tryAutoOpen);
+        }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), tryAutoOpen);
     }
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((autoOpen && targetURL ? 2.5 : 1.0) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
