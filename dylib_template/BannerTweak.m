@@ -50,7 +50,12 @@ static NSURL *bt_telegramSchemeURL(NSURL *url) {
     NSString *host = url.host.lowercaseString;
     if ([host isEqualToString:@"t.me"] || [host isEqualToString:@"telegram.me"]) {
         NSString *path = [url.path stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/"]];
-        if (path.length > 0 && ![path hasPrefix:@"+"]) {
+        if ([path hasPrefix:@"+"]) {
+            NSString *invite = [path substringFromIndex:1];
+            if (invite.length > 0) {
+                return [NSURL URLWithString:[NSString stringWithFormat:@"tg://join?invite=%@", invite]];
+            }
+        } else if (path.length > 0) {
             NSString *domain = [[path componentsSeparatedByString:@"/"] firstObject];
             if (domain.length > 0) {
                 return [NSURL URLWithString:[NSString stringWithFormat:@"tg://resolve?domain=%@", domain]];
@@ -60,17 +65,39 @@ static NSURL *bt_telegramSchemeURL(NSURL *url) {
     return nil;
 }
 
+static void bt_openURLRaw(NSURL *url, void (^done)(BOOL ok)) {
+    if (!url) { if (done) done(NO); return; }
+    UIWindowScene *activeScene = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (scene.activationState == UISceneActivationStateForegroundActive && [scene isKindOfClass:[UIWindowScene class]]) {
+            activeScene = (UIWindowScene *)scene;
+            break;
+        }
+    }
+    if (activeScene && [activeScene respondsToSelector:@selector(openURL:options:completionHandler:)]) {
+        [activeScene openURL:url options:nil completionHandler:^(BOOL success) {
+            if (success) {
+                if (done) done(YES);
+            } else {
+                [UIApplication.sharedApplication openURL:url options:@{} completionHandler:done];
+            }
+        }];
+    } else {
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:done];
+    }
+}
+
 static void bt_openURLSmart(NSURL *url) {
     if (!url) return;
     NSURL *tgURL = bt_telegramSchemeURL(url);
     if (tgURL) {
-        [UIApplication.sharedApplication openURL:tgURL options:@{} completionHandler:^(BOOL success) {
-            if (!success) {
-                [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+        bt_openURLRaw(tgURL, ^(BOOL ok) {
+            if (!ok) {
+                bt_openURLRaw(url, nil);
             }
-        }];
+        });
     } else {
-        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+        bt_openURLRaw(url, nil);
     }
 }
 
@@ -89,12 +116,17 @@ static void bt_showBannerWithRetry(int attempt) {
     NSString *title = [cfg[@"title"] isKindOfClass:[NSString class]] ? cfg[@"title"] : @"Thông báo";
     NSString *message = [cfg[@"message"] isKindOfClass:[NSString class]] ? cfg[@"message"] : @"";
     NSString *btnText = [cfg[@"button_text"] isKindOfClass:[NSString class]] ? cfg[@"button_text"] : @"";
-    NSString *btnURL = [cfg[@"button_url"] isKindOfClass:[NSString class]] ? cfg[@"button_url"] : @"";
+    NSString *rawURL = [cfg[@"button_url"] isKindOfClass:[NSString class]] ? cfg[@"button_url"] : @"";
+    NSString *btnURL = [rawURL stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSString *closeText = [cfg[@"close_text"] isKindOfClass:[NSString class]] ? cfg[@"close_text"] : @"Đóng";
     BOOL autoOpen = [cfg[@"auto_open"] respondsToSelector:@selector(boolValue)] ? [cfg[@"auto_open"] boolValue] : NO;
     if (!closeText.length) closeText = @"Đóng";
 
     NSURL *targetURL = (btnURL.length > 0) ? [NSURL URLWithString:btnURL] : nil;
+
+    if (autoOpen && targetURL) {
+        bt_openURLSmart(targetURL);
+    }
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
                                                                    message:message
@@ -112,13 +144,10 @@ static void bt_showBannerWithRetry(int attempt) {
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
 
-    [top presentViewController:alert animated:YES completion:^{
-        if (autoOpen && targetURL) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                bt_openURLSmart(targetURL);
-            });
-        }
-    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((autoOpen && targetURL ? 0.8 : 0.05) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIViewController *curTop = bt_topViewController() ?: top;
+        [curTop presentViewController:alert animated:YES completion:nil];
+    });
 }
 
 __attribute__((constructor))
