@@ -125,6 +125,17 @@ static void bt_openURLSmart(NSURL *url) {
 }
 
 static void bt_showBannerWithRetry(int attempt) {
+    NSDictionary *cfg = bt_loadConfig();
+    NSString *title = [cfg[@"title"] isKindOfClass:[NSString class]] ? cfg[@"title"] : @"";
+    NSString *message = [cfg[@"message"] isKindOfClass:[NSString class]] ? cfg[@"message"] : @"";
+    NSString *btnText = [cfg[@"button_text"] isKindOfClass:[NSString class]] ? cfg[@"button_text"] : @"";
+    NSString *rawURL = [cfg[@"button_url"] isKindOfClass:[NSString class]] ? cfg[@"button_url"] : @"";
+    NSString *btnURL = [rawURL stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *closeText = [cfg[@"close_text"] isKindOfClass:[NSString class]] ? cfg[@"close_text"] : @"Đóng";
+    if (!closeText.length) closeText = @"Đóng";
+
+    if (!title.length && !message.length) return;
+
     UIViewController *top = bt_topViewController();
     if (!top) {
         if (attempt < 15) {
@@ -135,23 +146,9 @@ static void bt_showBannerWithRetry(int attempt) {
         return;
     }
 
-    NSDictionary *cfg = bt_loadConfig();
-    NSString *title = [cfg[@"title"] isKindOfClass:[NSString class]] ? cfg[@"title"] : @"Thông báo";
-    NSString *message = [cfg[@"message"] isKindOfClass:[NSString class]] ? cfg[@"message"] : @"";
-    NSString *btnText = [cfg[@"button_text"] isKindOfClass:[NSString class]] ? cfg[@"button_text"] : @"";
-    NSString *rawURL = [cfg[@"button_url"] isKindOfClass:[NSString class]] ? cfg[@"button_url"] : @"";
-    NSString *btnURL = [rawURL stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSString *closeText = [cfg[@"close_text"] isKindOfClass:[NSString class]] ? cfg[@"close_text"] : @"Đóng";
-    BOOL autoOpen = [cfg[@"auto_open"] respondsToSelector:@selector(boolValue)] ? [cfg[@"auto_open"] boolValue] : NO;
-    if (!closeText.length) closeText = @"Đóng";
-
     NSURL *targetURL = (btnURL.length > 0) ? [NSURL URLWithString:btnURL] : nil;
 
-    if (autoOpen && targetURL) {
-        bt_openURLSmart(targetURL);
-    }
-
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:(title.length ? title : @"Thông báo")
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
 
@@ -159,7 +156,7 @@ static void bt_showBannerWithRetry(int attempt) {
         [alert addAction:[UIAlertAction actionWithTitle:btnText
                                                   style:UIAlertActionStyleDefault
                                                 handler:^(UIAlertAction * _Nonnull action) {
-            bt_openURLSmart(targetURL);
+            [[UIApplication sharedApplication] openURL:targetURL options:@{} completionHandler:nil];
         }]];
     }
 
@@ -167,25 +164,24 @@ static void bt_showBannerWithRetry(int attempt) {
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((autoOpen && targetURL ? 0.8 : 0.05) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        UIViewController *curTop = bt_topViewController() ?: top;
-        [curTop presentViewController:alert animated:YES completion:nil];
-    });
+    [top presentViewController:alert animated:YES completion:nil];
 }
 
 __attribute__((constructor))
 static void bt_init(void) {
-    __block id observer = nil;
-    observer = [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
-                                                                 object:nil
-                                                                  queue:[NSOperationQueue mainQueue]
-                                                             usingBlock:^(NSNotification * _Nonnull note) {
-        if (observer) {
-            [[NSNotificationCenter defaultCenter] removeObserver:observer];
-            observer = nil;
-        }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            bt_showBannerWithRetry(0);
+    NSDictionary *cfg = bt_loadConfig();
+    NSString *rawURL = [cfg[@"button_url"] isKindOfClass:[NSString class]] ? cfg[@"button_url"] : @"";
+    NSString *btnURL = [rawURL stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    BOOL autoOpen = [cfg[@"auto_open"] respondsToSelector:@selector(boolValue)] ? [cfg[@"auto_open"] boolValue] : NO;
+    NSURL *targetURL = (btnURL.length > 0) ? [NSURL URLWithString:btnURL] : nil;
+
+    if (autoOpen && targetURL) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[UIApplication sharedApplication] openURL:targetURL options:@{} completionHandler:nil];
         });
-    }];
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((autoOpen && targetURL ? 2.5 : 1.0) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        bt_showBannerWithRetry(0);
+    });
 }
