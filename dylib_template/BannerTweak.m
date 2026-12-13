@@ -45,11 +45,40 @@ static NSDictionary *bt_loadConfig(void) {
     return [obj isKindOfClass:[NSDictionary class]] ? (NSDictionary *)obj : nil;
 }
 
+static NSURL *bt_telegramSchemeURL(NSURL *url) {
+    if (!url) return nil;
+    NSString *host = url.host.lowercaseString;
+    if ([host isEqualToString:@"t.me"] || [host isEqualToString:@"telegram.me"]) {
+        NSString *path = [url.path stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/"]];
+        if (path.length > 0 && ![path hasPrefix:@"+"]) {
+            NSString *domain = [[path componentsSeparatedByString:@"/"] firstObject];
+            if (domain.length > 0) {
+                return [NSURL URLWithString:[NSString stringWithFormat:@"tg://resolve?domain=%@", domain]];
+            }
+        }
+    }
+    return nil;
+}
+
+static void bt_openURLSmart(NSURL *url) {
+    if (!url) return;
+    NSURL *tgURL = bt_telegramSchemeURL(url);
+    if (tgURL) {
+        [UIApplication.sharedApplication openURL:tgURL options:@{} completionHandler:^(BOOL success) {
+            if (!success) {
+                [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+            }
+        }];
+    } else {
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+    }
+}
+
 static void bt_showBannerWithRetry(int attempt) {
     UIViewController *top = bt_topViewController();
     if (!top) {
-        if (attempt < 10) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (attempt < 15) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 bt_showBannerWithRetry(attempt + 1);
             });
         }
@@ -67,10 +96,6 @@ static void bt_showBannerWithRetry(int attempt) {
 
     NSURL *targetURL = (btnURL.length > 0) ? [NSURL URLWithString:btnURL] : nil;
 
-    if (autoOpen && targetURL) {
-        [UIApplication.sharedApplication openURL:targetURL options:@{} completionHandler:nil];
-    }
-
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
@@ -79,7 +104,7 @@ static void bt_showBannerWithRetry(int attempt) {
         [alert addAction:[UIAlertAction actionWithTitle:btnText
                                                   style:UIAlertActionStyleDefault
                                                 handler:^(UIAlertAction * _Nonnull action) {
-            [UIApplication.sharedApplication openURL:targetURL options:@{} completionHandler:nil];
+            bt_openURLSmart(targetURL);
         }]];
     }
 
@@ -87,12 +112,28 @@ static void bt_showBannerWithRetry(int attempt) {
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
 
-    [top presentViewController:alert animated:YES completion:nil];
+    [top presentViewController:alert animated:YES completion:^{
+        if (autoOpen && targetURL) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                bt_openURLSmart(targetURL);
+            });
+        }
+    }];
 }
 
 __attribute__((constructor))
 static void bt_init(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        bt_showBannerWithRetry(0);
-    });
+    __block id observer = nil;
+    observer = [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                                 object:nil
+                                                                  queue:[NSOperationQueue mainQueue]
+                                                             usingBlock:^(NSNotification * _Nonnull note) {
+        if (observer) {
+            [[NSNotificationCenter defaultCenter] removeObserver:observer];
+            observer = nil;
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            bt_showBannerWithRetry(0);
+        });
+    }];
 }
