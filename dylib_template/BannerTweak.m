@@ -1,0 +1,94 @@
+#import <UIKit/UIKit.h>
+#import <Foundation/Foundation.h>
+
+// 4096-byte embedded config slot patched by CongCu_SuaIPA.pyw on Windows.
+// Keep volatile/used so clang never strips it under -Os.
+__attribute__((used))
+static const char kBannerConfigSlot[4096] =
+    "3105_CFG_START\0"
+    "{\"title\":\"Thong bao\",\"message\":\"Chao mung ban!\",\"button_text\":\"Mo Kenh\",\"button_url\":\"https://t.me/\",\"close_text\":\"Dong\"}";
+
+static UIViewController *bt_topViewController(void) {
+    UIWindow *keyWindow = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (scene.activationState != UISceneActivationStateForegroundActive) continue;
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        for (UIWindow *w in ws.windows) {
+            if (w.isKeyWindow) { keyWindow = w; break; }
+        }
+        if (!keyWindow && ws.windows.count > 0) keyWindow = ws.windows.firstObject;
+        if (keyWindow) break;
+    }
+    if (!keyWindow) {
+        #pragma clang diagnostic push
+        #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        keyWindow = UIApplication.sharedApplication.keyWindow;
+        #pragma clang diagnostic pop
+    }
+    UIViewController *vc = keyWindow.rootViewController;
+    while (vc.presentedViewController) {
+        vc = vc.presentedViewController;
+    }
+    return vc;
+}
+
+static NSDictionary *bt_loadConfig(void) {
+    const char *marker = "3105_CFG_START";
+    size_t mlen = strlen(marker);
+    if (memcmp(kBannerConfigSlot, marker, mlen) != 0) return nil;
+    const char *jsonPtr = kBannerConfigSlot + mlen + 1;
+    if (*jsonPtr != '{') return nil;
+    NSData *data = [NSData dataWithBytes:jsonPtr length:strnlen(jsonPtr, sizeof(kBannerConfigSlot) - mlen - 1)];
+    if (!data.length) return nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [obj isKindOfClass:[NSDictionary class]] ? (NSDictionary *)obj : nil;
+}
+
+static void bt_showBannerWithRetry(int attempt) {
+    UIViewController *top = bt_topViewController();
+    if (!top) {
+        if (attempt < 10) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                bt_showBannerWithRetry(attempt + 1);
+            });
+        }
+        return;
+    }
+
+    NSDictionary *cfg = bt_loadConfig();
+    NSString *title = [cfg[@"title"] isKindOfClass:[NSString class]] ? cfg[@"title"] : @"Thông báo";
+    NSString *message = [cfg[@"message"] isKindOfClass:[NSString class]] ? cfg[@"message"] : @"";
+    NSString *btnText = [cfg[@"button_text"] isKindOfClass:[NSString class]] ? cfg[@"button_text"] : @"";
+    NSString *btnURL = [cfg[@"button_url"] isKindOfClass:[NSString class]] ? cfg[@"button_url"] : @"";
+    NSString *closeText = [cfg[@"close_text"] isKindOfClass:[NSString class]] ? cfg[@"close_text"] : @"Đóng";
+    if (!closeText.length) closeText = @"Đóng";
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+
+    if (btnText.length > 0 && btnURL.length > 0) {
+        NSURL *url = [NSURL URLWithString:btnURL];
+        if (url) {
+            [alert addAction:[UIAlertAction actionWithTitle:btnText
+                                                      style:UIAlertActionStyleDefault
+                                                    handler:^(UIAlertAction * _Nonnull action) {
+                [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+            }]];
+        }
+    }
+
+    [alert addAction:[UIAlertAction actionWithTitle:closeText
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+
+    [top presentViewController:alert animated:YES completion:nil];
+}
+
+__attribute__((constructor))
+static void bt_init(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        bt_showBannerWithRetry(0);
+    });
+}
