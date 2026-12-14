@@ -43,7 +43,7 @@ static UITextField *gGateTextField = nil;
     CGFloat nx = MAX(w.bounds.size.width * 0.5 + 4, MIN(sb.size.width - w.bounds.size.width * 0.5 - 4, c.x + tr.x));
     CGFloat ny = MAX(44, MIN(sb.size.height - w.bounds.size.height * 0.5 - 20, c.y + tr.y));
     w.center = CGPointMake(nx, ny);
-    [pan setTranslation:CGPointZero inView:w.superview ?: w];
+    [pan setTranslation:CGPointMake(0, 0) inView:w.superview ?: w];
 }
 @end
 
@@ -462,7 +462,7 @@ static void lg_updateFloatingPill(void) {
         gPillBox.clipsToBounds = YES;
         [vc.view addSubview:gPillBox];
 
-        gPillLabel = [[UILabel alloc] initWithFrame:CGRectInset(gPillBox.bounds, 10, 2)];
+        gPillLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 2, gPillBox.bounds.size.width - 20, gPillBox.bounds.size.height - 4)];
         gPillLabel.font = [UIFont boldSystemFontOfSize:11.0];
         gPillLabel.textAlignment = NSTextAlignmentCenter;
         [gPillBox addSubview:gPillLabel];
