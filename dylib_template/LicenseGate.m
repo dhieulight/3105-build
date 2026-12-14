@@ -15,6 +15,7 @@ static const char kLicenseConfigSlot[8192] =
 
 static BOOL gGateShowing = NO;
 static NSTimer *gExpiryTimer = nil;
+static NSTimer *gPillTimer = nil;
 static UIWindow *gGateWin = nil;
 static UIWindow *gPillWin = nil;
 static UILabel *gPillLabel = nil;
@@ -201,6 +202,19 @@ static double lg_lookupKeyHours(NSString *inputKey, NSArray *allowedKeys) {
     return -1.0;
 }
 
+static UIWindowScene *lg_activeScene(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]] &&
+            (scene.activationState == UISceneActivationStateForegroundActive || scene.activationState == UISceneActivationStateForegroundInactive)) {
+            return (UIWindowScene *)scene;
+        }
+    }
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]]) return (UIWindowScene *)scene;
+    }
+    return nil;
+}
+
 static UIViewController *lg_topVC(void) {
     UIWindow *keyWindow = nil;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
@@ -261,14 +275,19 @@ static void lg_showActivatedToast(double hours) {
     UIViewController *top = lg_topVC();
     if (!top) return;
     NSString *dur = @"Vĩnh viễn";
+    NSString *expLine = @"";
     if (hours > 0) {
         if (hours >= 720) dur = [NSString stringWithFormat:@"%.0f tháng (%.0f giờ)", hours / 720.0, hours];
         else if (hours >= 168) dur = [NSString stringWithFormat:@"%.0f tuần (%.0f giờ)", hours / 168.0, hours];
         else if (hours >= 24) dur = [NSString stringWithFormat:@"%.0f ngày (%.0f giờ)", hours / 24.0, hours];
         else dur = [NSString stringWithFormat:@"%.0f giờ", hours];
+        NSDate *expDate = [NSDate dateWithTimeIntervalSinceNow:(hours * 3600.0)];
+        NSDateFormatter *df = [[NSDateFormatter alloc] init];
+        df.dateFormat = @"dd/MM/yyyy HH:mm";
+        expLine = [NSString stringWithFormat:@"\nHết hạn: %@", [df stringFromDate:expDate]];
     }
     UIAlertController *ok = [UIAlertController alertControllerWithTitle:@"Kích hoạt thành công"
-                                                                message:[NSString stringWithFormat:@"Thời hạn: %@ (tính 24/24)", dur]
+                                                                message:[NSString stringWithFormat:@"Thời hạn: %@ (tính 24/24)%@", dur, expLine]
                                                          preferredStyle:UIAlertControllerStyleAlert];
     [ok addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
     [top presentViewController:ok animated:YES completion:nil];
@@ -438,7 +457,9 @@ static void lg_updateFloatingPill(void) {
         long d = (long)(rem / 86400);
         long h = ((long)rem % 86400) / 3600;
         long m = ((long)rem % 3600) / 60;
-        remTxt = d > 0 ? [NSString stringWithFormat:@"%ldd %ldh", d, h] : [NSString stringWithFormat:@"%ldh %ldm", h, m];
+        long s = (long)rem % 60;
+        if (d > 0) remTxt = [NSString stringWithFormat:@"%ldn %ldg %ldp", d, h, m];
+        else remTxt = [NSString stringWithFormat:@"%02ldg:%02ldp:%02lds", h, m, s];
     }
 
     UIColor *accent = lg_colorFromHex(ui[@"accent_color"], [UIColor systemBlueColor]);
@@ -447,7 +468,9 @@ static void lg_updateFloatingPill(void) {
 
     if (!gPillWin) {
         CGRect sb = [UIScreen mainScreen].bounds;
-        gPillWin = [[UIWindow alloc] initWithFrame:CGRectMake(sb.size.width - 156, 48, 146, 30)];
+        UIWindowScene *ws = lg_activeScene();
+        gPillWin = ws ? [[UIWindow alloc] initWithWindowScene:ws] : [[UIWindow alloc] initWithFrame:CGRectMake(sb.size.width - 186, 50, 176, 30)];
+        gPillWin.frame = CGRectMake(sb.size.width - 186, 50, 176, 30);
         gPillWin.windowLevel = UIWindowLevelAlert + 50.0;
         gPillWin.backgroundColor = [UIColor clearColor];
         UIViewController *vc = [[UIViewController alloc] init];
@@ -463,18 +486,29 @@ static void lg_updateFloatingPill(void) {
         gPillLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 2, gPillBox.bounds.size.width - 20, gPillBox.bounds.size.height - 4)];
         gPillLabel.font = [UIFont boldSystemFontOfSize:11.0];
         gPillLabel.textAlignment = NSTextAlignmentCenter;
+        gPillLabel.adjustsFontSizeToFitWidth = YES;
+        gPillLabel.minimumScaleFactor = 0.75;
         [gPillBox addSubview:gPillLabel];
 
         lg_handler().onPillTap = ^{ lg_openInAppThemeMenu(NO); };
         [gPillBox addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:lg_handler() action:@selector(tapPill)]];
         [gPillBox addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:lg_handler() action:@selector(handlePan:)]];
+    } else if (!gPillWin.windowScene) {
+        UIWindowScene *ws = lg_activeScene();
+        if (ws) gPillWin.windowScene = ws;
     }
 
-    gPillBox.backgroundColor = [bg colorWithAlphaComponent:0.88];
+    gPillBox.backgroundColor = [bg colorWithAlphaComponent:0.90];
     gPillBox.layer.borderColor = accent.CGColor;
     gPillLabel.textColor = txt;
     gPillLabel.text = [NSString stringWithFormat:@"%@ • %@", ui[@"badge_text"] ?: @"@dhieureg", remTxt];
     gPillWin.hidden = NO;
+
+    if (!gPillTimer) {
+        gPillTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+            lg_updateFloatingPill();
+        }];
+    }
 }
 
 static void lg_dismissGateWin(void) {
@@ -506,7 +540,9 @@ static void lg_showGateWithRetry(int attempt, NSString *errorHint) {
         if (gPillWin) gPillWin.hidden = YES;
 
         CGRect sb = [UIScreen mainScreen].bounds;
-        UIWindow *win = [[UIWindow alloc] initWithFrame:sb];
+        UIWindowScene *ws = lg_activeScene();
+        UIWindow *win = ws ? [[UIWindow alloc] initWithWindowScene:ws] : [[UIWindow alloc] initWithFrame:sb];
+        win.frame = sb;
         win.windowLevel = UIWindowLevelAlert + 100.0;
         win.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.65];
         UIViewController *vc = [[UIViewController alloc] init];
