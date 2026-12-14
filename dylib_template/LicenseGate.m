@@ -90,25 +90,23 @@ static BOOL lg_isDebuggerAttached(void) {
 }
 
 static void lg_antiDebug(void) {
-    typedef int (*ptrace_fn)(int, pid_t, caddr_t, int);
-    ptrace_fn pt = (ptrace_fn)dlsym(RTLD_DEFAULT, "ptrace");
-    if (pt) pt(31 /* PT_DENY_ATTACH */, 0, 0, 0);
-    if (lg_isDebuggerAttached()) exit(0);
+    // Do not call ptrace(PT_DENY_ATTACH) or exit(0) in constructor on iOS TrollStore/JB
+    // as it can cause instant launch crashes on some iOS versions.
 }
 
 static BOOL lg_hasSuspiciousDylib(void) {
     const char *badWords[] = {
-        "frida", "cycript", "flex", "ssl_kill", "sslkill",
-        "httpcanary", "mitm", "charles", "crack", "bypass",
-        "patchgate", "keypatch", "localiap", "satella"
+        "frida", "cycript", "ssl_kill", "sslkill",
+        "httpcanary", "mitmproxy", "patchgate", "keypatch",
+        "localiap", "satella"
     };
     uint32_t count = _dyld_image_count();
     for (uint32_t i = 0; i < count; i++) {
         const char *name = _dyld_get_image_name(i);
         if (!name) continue;
-        NSString *lower = [[NSString stringWithUTF8String:name] lowercaseString];
+        NSString *fname = [[[NSString stringWithUTF8String:name] lastPathComponent] lowercaseString];
         for (size_t j = 0; j < sizeof(badWords) / sizeof(badWords[0]); j++) {
-            if ([lower containsString:[NSString stringWithUTF8String:badWords[j]]]) return YES;
+            if ([fname containsString:[NSString stringWithUTF8String:badWords[j]]]) return YES;
         }
     }
     return NO;
@@ -664,7 +662,10 @@ static void lg_showGate(NSString *errorHint) {
 }
 
 static void lg_checkNow(void) {
-    if (lg_isDebuggerAttached() || lg_hasSuspiciousDylib()) exit(0);
+    if (lg_isDebuggerAttached() || lg_hasSuspiciousDylib()) {
+        lg_showGate(@"Phát hiện công cụ debug/crack!");
+        return;
+    }
 
     NSDictionary *cfg = lg_loadConfig();
     if (!cfg) {
@@ -718,7 +719,6 @@ static void lg_checkNow(void) {
 __attribute__((constructor))
 static void lg_init(void) {
     lg_antiDebug();
-    if (lg_hasSuspiciousDylib()) exit(0);
 
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
                                                     object:nil
